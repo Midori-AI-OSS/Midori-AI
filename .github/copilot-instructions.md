@@ -19,7 +19,7 @@ Follow these actionable instructions to maximize effectiveness and avoid common 
 
 ## Project-Specific Conventions
 - **Imports:** Each import on its own line, sorted shortest to longest within groups (stdlib, third-party, project). Blank lines between groups. No inline imports.
-- **Documentation:** Follow the root and service-specific `AGENTS.md` guidance. Do not edit README files unless Riley explicitly asks for README changes.
+- **Documentation:** Follow the root and service-specific `AGENTS.md` guidance.
 - **Plugins:** Place custom modules in `plugins/` or `mods/`. See `.agents/instructions/plugin-system.md` for plugin rules.
   - **Contributor Modes:** Reference `.agents/modes/` for Task Master, Coder, Reviewer, Auditor, Brainstormer, and Prompter roles. Keep your cheat sheet in `.agents/notes/` up to date.
 - **Legacy code:** Do not modify code in `legacy/` folders.
