@@ -51,7 +51,7 @@ This document summarizes common development practices for all services in this r
 
 ## UI motion
 
-Across projects, aim for UI that feels calm at rest and alive in use. Keep the existing layout and behavior unless a redesign is requested.
+Across projects, aim for UI that feels calm at rest and alive in use.
 
 - Give touch, keyboard, and pointer input immediate, subtle feedback. Animate real state changes without delaying the next action.
 - Use a gentle idle breath or a small spring where it adds character or marks a meaningful moment. Keep routine controls still at rest.
