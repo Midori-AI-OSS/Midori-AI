@@ -1,6 +1,7 @@
 import asyncio
-import threading
 import unittest
+from unittest.mock import Mock
+from unittest.mock import AsyncMock
 from unittest.mock import patch
 
 import server
@@ -102,55 +103,63 @@ class ApiMetadataTests(unittest.IsolatedAsyncioTestCase):
 
 class RadioResponsivenessTests(unittest.IsolatedAsyncioTestCase):
     async def test_waiting_for_radio_does_not_block_cached_response(self) -> None:
-        started = threading.Event()
-        release = threading.Event()
-        loop = asyncio.get_running_loop()
-        waiting = asyncio.Event()
+        started = asyncio.Event()
+        release = asyncio.Event()
 
         class SlowResponse:
+            status = 200
             headers = {"Content-Type": "image/webp"}
 
-            def __enter__(self):
+            async def __aenter__(self):
                 return self
 
-            def __exit__(self, *args):
+            async def __aexit__(self, *args):
                 return None
 
-            def read(self):
+            def raise_for_status(self):
+                return None
+
+            async def read(self):
                 started.set()
-                loop.call_soon_threadsafe(waiting.set)
-                release.wait(1)
+                await release.wait()
                 return b"response"
 
-        paths = ("/api/radio/current", "/api/radio/art", "/api/radio/art/image")
+        paths = ("current", "art", "art/image")
         for path in paths:
             with self.subTest(path=path):
-                waiting.clear()
-                release.clear()
                 started.clear()
-                with patch.object(server.urllib.request, "urlopen", return_value=SlowResponse()):
-                    task = asyncio.create_task(server.app.test_client().get(path))
+                release.clear()
+                session = Mock()
+                session.get.return_value = SlowResponse()
+                with patch.object(server, "radio_client", session):
+                    task = asyncio.create_task(server.app.test_client().get(f"/api/radio/{path}"))
                     try:
-                        await asyncio.wait_for(waiting.wait(), 2)
-                        self.assertTrue(started.is_set())
+                        await asyncio.wait_for(started.wait(), 2)
                         cached = await asyncio.wait_for(
-                            server.app.test_client().get("/api/metadata"), 0.5
+                            server.app.test_client().get("/api/metadata"), 1
                         )
                         self.assertEqual(cached.status_code, 200)
                         self.assertFalse(task.done(), "radio reply finished before cached metadata")
                     finally:
                         release.set()
                         response = await task
-                self.assertEqual(response.status_code, 200)
-                self.assertEqual(await response.get_data(), b"response")
-                if path.endswith("/image"):
-                    self.assertEqual(response.headers["Content-Type"], "image/webp")
-                    self.assertEqual(response.headers["Cache-Control"], "no-cache")
-                else:
-                    self.assertEqual(response.headers["Content-Type"], "application/json")
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(await response.get_data(), b"response")
+                    args, kwargs = session.get.call_args
+                    self.assertEqual(args, (f"/radio/v1/{path}",))
+                    self.assertEqual(kwargs["params"], {"channel": "all"})
+                    self.assertFalse(kwargs["allow_redirects"])
+                    self.assertEqual(kwargs["timeout"].total, 10 if path == "art/image" else 5)
+                    if path == "art/image":
+                        self.assertEqual(response.headers["Content-Type"], "image/webp")
+                        self.assertEqual(response.headers["Cache-Control"], "no-cache")
+                    else:
+                        self.assertEqual(response.headers["Content-Type"], "application/json")
 
     async def test_radio_proxy_keeps_existing_upstream_failure_responses(self) -> None:
-        with patch.object(server.urllib.request, "urlopen", side_effect=TimeoutError("slow")):
+        session = Mock()
+        session.get.side_effect = TimeoutError("slow")
+        with patch.object(server, "radio_client", session):
             for path in ("/api/radio/current", "/api/radio/art"):
                 response = await server.app.test_client().get(path)
                 self.assertEqual(response.status_code, 502)
@@ -158,3 +167,34 @@ class RadioResponsivenessTests(unittest.IsolatedAsyncioTestCase):
             response = await server.app.test_client().get("/api/radio/art/image")
             self.assertEqual(response.status_code, 502)
             self.assertEqual(await response.get_data(), b"")
+
+    async def test_radio_proxy_rejects_redirects_without_reading_body(self) -> None:
+        session = Mock()
+        upstream = AsyncMock()
+        upstream.status = 302
+        upstream.raise_for_status = Mock()
+        session.get.return_value.__aenter__ = AsyncMock(return_value=upstream)
+        session.get.return_value.__aexit__ = AsyncMock(return_value=None)
+        with patch.object(server, "radio_client", session):
+            response = await server.app.test_client().get("/api/radio/current")
+        self.assertEqual(response.status_code, 502)
+        self.assertFalse(session.get.call_args.kwargs["allow_redirects"])
+        session.get.assert_called_once()
+        upstream.read.assert_not_awaited()
+
+    async def test_radio_client_uses_fixed_origin_and_closes_on_shutdown(self) -> None:
+        session = Mock(close=AsyncMock())
+        with (
+            patch.object(server.aiohttp, "ClientSession", return_value=session) as factory,
+            patch.object(server, "refresh_metadata", AsyncMock(return_value={})),
+            patch.object(server, "ffprobe_refresh_loop", AsyncMock()),
+        ):
+            async with server.app.test_app():
+                factory.assert_called_once_with(
+                    base_url="https://radio.midori-ai.xyz",
+                    headers={"User-Agent": server.USER_AGENT},
+                )
+                self.assertIs(server.radio_client, session)
+            session.close.assert_awaited_once()
+            self.assertIsNone(server.radio_client)
+            self.assertIsNone(server.metadata_refresh_task)

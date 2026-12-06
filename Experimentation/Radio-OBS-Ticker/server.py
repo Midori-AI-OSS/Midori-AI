@@ -3,10 +3,10 @@ from __future__ import annotations
 import json
 import asyncio
 import logging
-import urllib.request
 from pathlib import Path
 
 import tomli
+import aiohttp
 import hypercorn.config
 import hypercorn.asyncio
 
@@ -18,6 +18,11 @@ CONFIG_PATH = Path(__file__).parent / "config.toml"
 HTML_PATH = Path(__file__).parent / "index.html"
 RADIO_BASE = "https://radio.midori-ai.xyz"
 USER_AGENT = "MidoriAI-Radio-OBS-Ticker/1.0"
+RADIO_PATHS = {
+    "current": "/radio/v1/current",
+    "art": "/radio/v1/art",
+    "art/image": "/radio/v1/art/image",
+}
 
 logging.basicConfig(
     level=logging.INFO,
@@ -31,6 +36,8 @@ config: dict = {}
 metadata_cache: dict[str, str | bool] = {}
 metadata_lock = asyncio.Lock()
 last_known_track_id: str = ""
+radio_client: aiohttp.ClientSession | None = None
+metadata_refresh_task: asyncio.Task[None] | None = None
 
 
 def load_config() -> dict:
@@ -42,22 +49,23 @@ def build_stream_url(channel: str, quality: str) -> str:
     return f"{RADIO_BASE}/radio/v1/stream?channel={channel}&q={quality}"
 
 
-def build_radio_api_url(resource: str, channel: str) -> str:
-    return f"{RADIO_BASE}/radio/v1/{resource}?channel={channel}"
-
-
-def build_request(url: str, *, accept: str | None = None) -> urllib.request.Request:
-    headers = {"User-Agent": USER_AGENT}
-    if accept:
-        headers["Accept"] = accept
-    return urllib.request.Request(url, headers=headers)
-
-
-def read_radio_response(
-    url: str, *, timeout: float, accept: str | None = None,
+async def read_radio_response(
+    resource: str, channel: str, *, timeout: float, accept: str | None = None,
 ) -> tuple[bytes, str]:
-    with urllib.request.urlopen(build_request(url, accept=accept), timeout=timeout) as resp:
-        return resp.read(), resp.headers.get("Content-Type", "image/jpeg")
+    path = RADIO_PATHS[resource]
+    if radio_client is None:
+        raise RuntimeError("Radio client is not running")
+    async with radio_client.get(
+        path,
+        params={"channel": channel},
+        headers={"Accept": accept} if accept else None,
+        timeout=aiohttp.ClientTimeout(total=timeout),
+        allow_redirects=False,
+    ) as resp:
+        resp.raise_for_status()
+        if not 200 <= resp.status < 300:
+            raise ValueError(f"Unexpected radio status: {resp.status}")
+        return await resp.read(), resp.headers.get("Content-Type", "image/jpeg")
 
 
 def empty_metadata_payload() -> dict[str, str | bool]:
@@ -144,11 +152,10 @@ async def run_ffprobe(stream_url: str) -> dict[str, str]:
 
 async def fetch_current_track() -> dict[str, str]:
     channel = config.get("audio", {}).get("channel", "all")
-    url = build_radio_api_url("current", channel)
 
     try:
-        body, _ = await asyncio.to_thread(
-            read_radio_response, url, timeout=5, accept="application/json"
+        body, _ = await read_radio_response(
+            "current", channel, timeout=5, accept="application/json"
         )
         data = json.loads(body)
         current = data.get("data", {}) or {}
@@ -232,11 +239,10 @@ async def api_metadata():
 @app.route("/api/radio/current")
 async def api_radio_current():
     channel = config.get("audio", {}).get("channel", "all")
-    url = build_radio_api_url("current", channel)
 
     try:
-        data, _ = await asyncio.to_thread(
-            read_radio_response, url, timeout=5, accept="application/json"
+        data, _ = await read_radio_response(
+            "current", channel, timeout=5, accept="application/json"
         )
         return data, 200, {"Content-Type": "application/json"}
     except Exception as e:
@@ -247,11 +253,10 @@ async def api_radio_current():
 @app.route("/api/radio/art")
 async def api_radio_art():
     channel = config.get("audio", {}).get("channel", "all")
-    url = build_radio_api_url("art", channel)
 
     try:
-        data, _ = await asyncio.to_thread(
-            read_radio_response, url, timeout=5, accept="application/json"
+        data, _ = await read_radio_response(
+            "art", channel, timeout=5, accept="application/json"
         )
         return data, 200, {"Content-Type": "application/json"}
     except Exception as e:
@@ -262,10 +267,9 @@ async def api_radio_art():
 @app.route("/api/radio/art/image")
 async def api_radio_art_image():
     channel = config.get("audio", {}).get("channel", "all")
-    url = build_radio_api_url("art/image", channel)
 
     try:
-        data, ct = await asyncio.to_thread(read_radio_response, url, timeout=10)
+        data, ct = await read_radio_response("art/image", channel, timeout=10)
         return data, 200, {"Content-Type": ct, "Cache-Control": "no-cache"}
     except Exception as e:
         log.warning("Failed to fetch radio art image: %s", e)
@@ -275,6 +279,12 @@ async def api_radio_art_image():
 @app.before_serving
 async def _startup():
     global last_known_track_id
+    global metadata_refresh_task
+    global radio_client
+
+    radio_client = aiohttp.ClientSession(
+        base_url=RADIO_BASE, headers={"User-Agent": USER_AGENT}
+    )
     channel = config.get("audio", {}).get("channel", "all")
     quality = config.get("audio", {}).get("quality", "high")
     stream_url = build_stream_url(channel, quality)
@@ -292,7 +302,23 @@ async def _startup():
     else:
         log.warning("Initial metadata refresh returned no data")
 
-    asyncio.ensure_future(ffprobe_refresh_loop())
+    metadata_refresh_task = asyncio.create_task(ffprobe_refresh_loop())
+
+
+@app.after_serving
+async def _shutdown():
+    global metadata_refresh_task
+    global radio_client
+
+    try:
+        if metadata_refresh_task is not None:
+            metadata_refresh_task.cancel()
+            await asyncio.gather(metadata_refresh_task, return_exceptions=True)
+    finally:
+        metadata_refresh_task = None
+        if radio_client is not None:
+            await radio_client.close()
+            radio_client = None
 
 
 if __name__ == "__main__":
