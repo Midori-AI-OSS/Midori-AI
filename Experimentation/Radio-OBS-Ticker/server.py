@@ -53,6 +53,13 @@ def build_request(url: str, *, accept: str | None = None) -> urllib.request.Requ
     return urllib.request.Request(url, headers=headers)
 
 
+def read_radio_response(
+    url: str, *, timeout: float, accept: str | None = None,
+) -> tuple[bytes, str]:
+    with urllib.request.urlopen(build_request(url, accept=accept), timeout=timeout) as resp:
+        return resp.read(), resp.headers.get("Content-Type", "image/jpeg")
+
+
 def empty_metadata_payload() -> dict[str, str | bool]:
     return {
         "track_id": "",
@@ -140,16 +147,15 @@ async def fetch_current_track() -> dict[str, str]:
     url = build_radio_api_url("current", channel)
 
     try:
-        with urllib.request.urlopen(
-            build_request(url, accept="application/json"),
-            timeout=5,
-        ) as resp:
-            data = json.loads(resp.read())
-            current = data.get("data", {}) or {}
-            return {
-                "track_id": str(current.get("track_id", "") or ""),
-                "title": str(current.get("title", "") or ""),
-            }
+        body, _ = await asyncio.to_thread(
+            read_radio_response, url, timeout=5, accept="application/json"
+        )
+        data = json.loads(body)
+        current = data.get("data", {}) or {}
+        return {
+            "track_id": str(current.get("track_id", "") or ""),
+            "title": str(current.get("title", "") or ""),
+        }
     except Exception:
         return {}
 
@@ -229,12 +235,10 @@ async def api_radio_current():
     url = build_radio_api_url("current", channel)
 
     try:
-        with urllib.request.urlopen(
-            build_request(url, accept="application/json"),
-            timeout=5,
-        ) as resp:
-            data = resp.read()
-            return data, 200, {"Content-Type": "application/json"}
+        data, _ = await asyncio.to_thread(
+            read_radio_response, url, timeout=5, accept="application/json"
+        )
+        return data, 200, {"Content-Type": "application/json"}
     except Exception as e:
         log.warning("Failed to fetch radio current: %s", e)
         return jsonify({"ok": False, "error": str(e)}), 502
@@ -246,12 +250,10 @@ async def api_radio_art():
     url = build_radio_api_url("art", channel)
 
     try:
-        with urllib.request.urlopen(
-            build_request(url, accept="application/json"),
-            timeout=5,
-        ) as resp:
-            data = resp.read()
-            return data, 200, {"Content-Type": "application/json"}
+        data, _ = await asyncio.to_thread(
+            read_radio_response, url, timeout=5, accept="application/json"
+        )
+        return data, 200, {"Content-Type": "application/json"}
     except Exception as e:
         log.warning("Failed to fetch radio art: %s", e)
         return jsonify({"ok": False, "error": str(e)}), 502
@@ -263,10 +265,8 @@ async def api_radio_art_image():
     url = build_radio_api_url("art/image", channel)
 
     try:
-        with urllib.request.urlopen(build_request(url), timeout=10) as resp:
-            data = resp.read()
-            ct = resp.headers.get("Content-Type", "image/jpeg")
-            return data, 200, {"Content-Type": ct, "Cache-Control": "no-cache"}
+        data, ct = await asyncio.to_thread(read_radio_response, url, timeout=10)
+        return data, 200, {"Content-Type": ct, "Cache-Control": "no-cache"}
     except Exception as e:
         log.warning("Failed to fetch radio art image: %s", e)
         return b"", 502

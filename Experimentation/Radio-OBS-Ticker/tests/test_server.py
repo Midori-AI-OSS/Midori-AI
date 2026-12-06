@@ -1,4 +1,7 @@
+import asyncio
+import threading
 import unittest
+from unittest.mock import patch
 
 import server
 
@@ -96,3 +99,62 @@ class ApiMetadataTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["artist"], "lunamidori")
         self.assertEqual(data["comment"], "")
         self.assertFalse(data["matched"])
+
+class RadioResponsivenessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_waiting_for_radio_does_not_block_cached_response(self) -> None:
+        started = threading.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        waiting = asyncio.Event()
+
+        class SlowResponse:
+            headers = {"Content-Type": "image/webp"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return None
+
+            def read(self):
+                started.set()
+                loop.call_soon_threadsafe(waiting.set)
+                release.wait(1)
+                return b"response"
+
+        paths = ("/api/radio/current", "/api/radio/art", "/api/radio/art/image")
+        for path in paths:
+            with self.subTest(path=path):
+                waiting.clear()
+                release.clear()
+                started.clear()
+                with patch.object(server.urllib.request, "urlopen", return_value=SlowResponse()):
+                    task = asyncio.create_task(server.app.test_client().get(path))
+                    try:
+                        await asyncio.wait_for(waiting.wait(), 2)
+                        self.assertTrue(started.is_set())
+                        cached = await asyncio.wait_for(
+                            server.app.test_client().get("/api/metadata"), 0.5
+                        )
+                        self.assertEqual(cached.status_code, 200)
+                        self.assertFalse(task.done(), "radio reply finished before cached metadata")
+                    finally:
+                        release.set()
+                        response = await task
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(await response.get_data(), b"response")
+                if path.endswith("/image"):
+                    self.assertEqual(response.headers["Content-Type"], "image/webp")
+                    self.assertEqual(response.headers["Cache-Control"], "no-cache")
+                else:
+                    self.assertEqual(response.headers["Content-Type"], "application/json")
+
+    async def test_radio_proxy_keeps_existing_upstream_failure_responses(self) -> None:
+        with patch.object(server.urllib.request, "urlopen", side_effect=TimeoutError("slow")):
+            for path in ("/api/radio/current", "/api/radio/art"):
+                response = await server.app.test_client().get(path)
+                self.assertEqual(response.status_code, 502)
+                self.assertEqual(await response.get_json(), {"ok": False, "error": "slow"})
+            response = await server.app.test_client().get("/api/radio/art/image")
+            self.assertEqual(response.status_code, 502)
+            self.assertEqual(await response.get_data(), b"")
