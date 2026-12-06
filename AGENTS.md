@@ -49,6 +49,17 @@ This document summarizes common development practices for all services in this r
 
 ---
 
+## UI motion
+
+Across projects, aim for UI that feels calm at rest and alive in use.
+
+- Give touch, keyboard, and pointer input immediate, subtle feedback. Animate real state changes without delaying the next action.
+- Use a gentle idle breath or a small spring where it adds character or marks a meaningful moment. Keep routine controls still at rest.
+- Honor Reduce Motion without losing feedback. Review motion in use on desktop and mobile where applicable.
+- Reference: [Apple Human Interface Guidelines: Motion](https://developer.apple.com/design/human-interface-guidelines/motion).
+
+---
+
 ## Contributor Modes
 The repository supports several contributor modes to clarify expectations and best practices for different types of contributions:
 
