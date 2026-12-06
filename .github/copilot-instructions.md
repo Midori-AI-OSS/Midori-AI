@@ -19,7 +19,7 @@ Follow these actionable instructions to maximize effectiveness and avoid common 
 
 ## Project-Specific Conventions
 - **Imports:** Each import on its own line, sorted shortest to longest within groups (stdlib, third-party, project). Blank lines between groups. No inline imports.
-- **Documentation:** Update `.agents/implementation/` and `README.md` when changing core logic or adding plugins/players/foes.
+- **Documentation:** Follow the root and service-specific `AGENTS.md` guidance. Do not edit README files unless Riley explicitly asks for README changes.
 - **Plugins:** Place custom modules in `plugins/` or `mods/`. See `.agents/instructions/plugin-system.md` for plugin rules.
   - **Contributor Modes:** Reference `.agents/modes/` for Task Master, Coder, Reviewer, Auditor, Brainstormer, and Prompter roles. Keep your cheat sheet in `.agents/notes/` up to date.
 - **Legacy code:** Do not modify code in `legacy/` folders.
@@ -37,7 +37,7 @@ Follow these actionable instructions to maximize effectiveness and avoid common 
 
 ## Example Patterns
 - For new contributor onboarding: start with `AGENTS.md` and `.agents/instructions/` in your target service.
-- To add a new player/enemy plugin: update both `README.md` and `.agents/implementation/player-foe-reference.md`.
+- To add a new player/enemy plugin, follow the owning service’s contributor guide for any required documentation.
 
 ## Must-Dos
 - **Always use thinking tools**: For all coding agents, use tools like `Sequential Thinking` to thoroughly analyze each request from the user.
